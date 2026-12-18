@@ -474,7 +474,6 @@ class DbNewsletterRepository(DatabaseRepository):
             articles_table.c.external_id,
             articles_table.c.headline,
             articles_table.c.subhead,
-            articles_table.c.body,
             articles_table.c.url,
             articles_table.c.source,
             articles_table.c.published_at,
