@@ -363,6 +363,8 @@ class DbExperimentRepository(DatabaseRepository):
     def fetch_assignments_between(
         self, start_date: datetime.date, end_date: datetime.date, accounts: list[Account] | None = None
     ) -> list[Assignment]:
+        if accounts is not None and len(accounts) == 0:
+            return []
         assign_table = self.tables["expt_assignments"]
 
         where_clause = and_(
