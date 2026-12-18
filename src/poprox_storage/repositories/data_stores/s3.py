@@ -1,9 +1,13 @@
+import logging
+from collections.abc import Iterable
 from datetime import datetime
 from functools import wraps
 from typing import get_type_hints
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from smart_open import open as smart_open
+
+logger = logging.getLogger(__name__)
 
 
 def inject_s3_repos(handler):
@@ -142,3 +146,54 @@ class S3Repository:
             pq.write_table(arrow_table, file_)
 
         return file_name
+
+    def _write_batches_as_parquet(
+        self,
+        batches: Iterable[list[dict]],
+        schema,
+        bucket_name: str,
+        file_prefix: str,
+        start_time: datetime = None,
+    ) -> tuple[str, int]:
+        """
+        Stream record batches into a single parquet file with a fixed schema.
+
+        Only one batch is held in memory at a time, so this is suitable for tables
+        (like impressions) that are too large to materialize as one list of records.
+        An empty iterator still produces a valid parquet file with the given schema.
+
+        Returns the file name and the number of rows written.
+        """
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        file_name = self._parquet_file_name(file_prefix, start_time)
+        final_path = f"{bucket_name}/{file_name}"
+        # Stage to a non-.parquet key so a mid-stream failure (or hard kill) never
+        # leaves a valid-looking truncated Parquet file at the final key.
+        temp_path = f"{bucket_name}/{file_prefix}.partial-{uuid4().hex}"
+        filesystem = self._filesystem()
+        num_rows = 0
+        stream_opened = False
+
+        try:
+            with filesystem.open_output_stream(temp_path) as file_:
+                stream_opened = True
+                with pq.ParquetWriter(file_, schema) as writer:
+                    for batch in batches:
+                        if not batch:
+                            continue
+                        table = pa.Table.from_pylist(self._flatten_records(batch), schema=schema)
+                        writer.write_table(table)
+                        num_rows += table.num_rows
+                    if num_rows == 0:
+                        writer.write_table(schema.empty_table())
+            filesystem.copy_file(temp_path, final_path)
+        finally:
+            if stream_opened:
+                try:
+                    filesystem.delete_file(temp_path)
+                except OSError:
+                    logger.warning("Failed to delete temporary export object %s", temp_path)
+
+        return file_name, num_rows
