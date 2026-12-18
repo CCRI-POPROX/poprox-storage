@@ -92,8 +92,8 @@ class S3Repository:
         Infer a pyarrow schema from the first non-null value of each key.
 
         Keys whose values are null in every record are kept as nullable string columns
-        rather than silently dropped (or typed as Arrow null, which breaks multi-file
-        dataset merges). Callers can supply an explicit schema when field types are known.
+        rather than silently dropped, so a column doesn't disappear from an export just
+        because no row in this particular window happened to have a value for it.
         """
         import pyarrow as pa
 
@@ -118,12 +118,7 @@ class S3Repository:
                 else:
                     all_fields[key] = pa.string()  # fallback as string
 
-        return pa.schema(
-            [
-                pa.field(key, field_type if field_type is not None else pa.string())
-                for key, field_type in all_fields.items()
-            ]
-        )
+        return pa.schema([pa.field(key, field_type or pa.string()) for key, field_type in all_fields.items()])
 
     def _write_records_as_parquet(
         self,
@@ -131,8 +126,6 @@ class S3Repository:
         bucket_name: str,
         file_prefix: str,
         start_time: datetime = None,
-        *,
-        schema=None,
     ):
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -141,8 +134,8 @@ class S3Repository:
 
         flattened_records = self._flatten_records(records)
 
-        if schema is None:
-            schema = self._infer_schema(flattened_records)
+        # Define a schema that includes all possible fields
+        schema = self._infer_schema(flattened_records)
         arrow_table = pa.Table.from_pylist(flattened_records, schema=schema)
 
         with self._filesystem().open_output_stream(f"{bucket_name}/{file_name}") as file_:

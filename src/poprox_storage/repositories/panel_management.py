@@ -45,19 +45,8 @@ class S3PanelManagementRepository(S3Repository):
         file_prefix: str,
         start_time: datetime = None,
     ):
-        import pyarrow as pa
-
         records = convert_clicks_to_records(clicks_by_account)
-        schema = pa.schema(
-            [
-                ("account_id", pa.string()),
-                ("newsletter_id", pa.string()),
-                ("impression_id", pa.string()),
-                ("article_id", pa.string()),
-                ("created_at", pa.timestamp("us")),
-            ]
-        )
-        return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time, schema=schema)
+        return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time)
 
     def store_expt_assignments_as_parquet(
         self,
@@ -76,18 +65,8 @@ class S3PanelManagementRepository(S3Repository):
         file_prefix: str,
         start_time: datetime = None,
     ):
-        import pyarrow as pa
-
         records = convert_subscriptions_to_records(subscriptions)
-        schema = pa.schema(
-            [
-                ("subscription_id", pa.string()),
-                ("account_id", pa.string()),
-                ("started", pa.timestamp("us")),
-                ("ended", pa.timestamp("us")),
-            ]
-        )
-        return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time, schema=schema)
+        return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time)
 
     def store_consent_logs_as_parquet(
         self,
@@ -96,19 +75,8 @@ class S3PanelManagementRepository(S3Repository):
         file_prefix: str,
         start_time: datetime = None,
     ):
-        import pyarrow as pa
-
         records = convert_consent_logs_to_records(consent_logs)
-        schema = pa.schema(
-            [
-                ("consent_log_id", pa.string()),
-                ("account_id", pa.string()),
-                ("document_name", pa.string()),
-                ("created_at", pa.timestamp("us")),
-                ("ended", pa.timestamp("us")),
-            ]
-        )
-        return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time, schema=schema)
+        return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time)
 
 
 def convert_accounts_to_records(accounts: List[Account]) -> List[dict]:
