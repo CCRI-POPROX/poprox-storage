@@ -515,8 +515,8 @@ def extract_and_flatten(responses: list[QualtricsCleanResponse]):
             {
                 "account_id": str(response.account_id),
                 "survey_id": str(response.survey_id),
-                "qualtrics_id": str(response.qualtrics_id),
-                "survey_code": str(response.survey_code),
+                "qualtrics_id": str(response.qualtrics_id) if response.qualtrics_id is not None else None,
+                "survey_code": str(response.survey_code) if response.survey_code is not None else None,
                 "survey_response_id": str(survey_response_id),
                 "qid": str(key),
                 "response_value": str(val),
