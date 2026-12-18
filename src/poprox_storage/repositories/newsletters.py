@@ -312,15 +312,17 @@ class DbNewsletterRepository(DatabaseRepository):
         end_date: datetime,
         account_ids: list[UUID] | None = None,
         batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE,
+        chunk_rows: int = 50_000,
     ) -> Iterator[list[dict]]:
         """
         Yield impression rows for newsletters created between `start_date` and `end_date`,
-        one batch of accounts at a time.
+        in chunks of at most `chunk_rows` rows.
 
         Each row describes one article shown in one newsletter: its overall position, its
         section (title, flavor, personalization, position) and any explicit thumbs up/down
-        feedback. Article bodies are not loaded. Yielding per batch keeps memory bounded for
-        exports that cover many accounts over long periods.
+        feedback. Article bodies are not loaded. Rows are streamed from a server-side cursor
+        and accounts are queried in batches, so memory stays bounded no matter how many
+        accounts or how long a period the export covers.
         """
         if account_ids is not None and len(account_ids) == 0:
             return
@@ -374,9 +376,12 @@ class DbNewsletterRepository(DatabaseRepository):
             query = query.order_by(
                 newsletters_table.c.created_at, impressions_table.c.newsletter_id, impressions_table.c.position
             )
-            rows = [dict(row._mapping) for row in self.conn.execute(query)]
-            if rows:
-                yield rows
+            # statement-level options, so the shared connection's defaults are left untouched
+            result = self.conn.execute(query.execution_options(stream_results=True, yield_per=chunk_rows))
+            for partition in result.partitions():
+                rows = [dict(row._mapping) for row in partition]
+                if rows:
+                    yield rows
 
     def fetch_newsletters_since(
         self, days_ago=90, accounts: list[Account] | None = None, shallow=False
