@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -300,6 +301,85 @@ class DbNewsletterRepository(DatabaseRepository):
             summaries.extend(dict(row._mapping) for row in self.conn.execute(query))
 
         return summaries
+
+    def iter_impressions_between(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        account_ids: list[UUID] | None = None,
+        batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE,
+        chunk_rows: int = 50_000,
+    ) -> Iterator[list[dict]]:
+        """
+        Yield impression rows for newsletters created between `start_date` and `end_date`,
+        in chunks of at most `chunk_rows` rows.
+
+        Includes impression position, section metadata (via outer joins so unsectioned
+        newsletters are kept), and feedback, without loading article bodies. Queries
+        accounts in batches and streams rows via a server-side cursor.
+        """
+        if chunk_rows <= 0:
+            raise ValueError(f"chunk_rows must be positive, got {chunk_rows}")
+        if account_ids is not None:
+            account_ids = list(dict.fromkeys(account_ids))
+            if not account_ids:
+                return
+
+        newsletters_table = self.tables["newsletters"]
+        impressions_table = self.tables["impressions"]
+        impressed_sections_table = self.tables["impressed_sections"]
+        section_types_table = self.tables["section_types"]
+
+        base_query = (
+            select(
+                impressions_table.c.impression_id,
+                impressions_table.c.newsletter_id,
+                newsletters_table.c.account_id,
+                newsletters_table.c.created_at.label("newsletter_created_at"),
+                impressions_table.c.article_id,
+                impressions_table.c.position,
+                impressions_table.c.position_in_section,
+                impressions_table.c.feedback,
+                impressed_sections_table.c.position.label("section_position"),
+                section_types_table.c.title.label("section_title"),
+                section_types_table.c.flavor.label("section_flavor"),
+                section_types_table.c.personalized.label("section_personalized"),
+                section_types_table.c.seed.label("section_seed_entity_id"),
+            )
+            .select_from(
+                impressions_table.join(
+                    newsletters_table, impressions_table.c.newsletter_id == newsletters_table.c.newsletter_id
+                )
+                .outerjoin(
+                    impressed_sections_table,
+                    impressions_table.c.impressed_section_id == impressed_sections_table.c.section_id,
+                )
+                .outerjoin(
+                    section_types_table,
+                    impressed_sections_table.c.section_type_id == section_types_table.c.section_type_id,
+                )
+            )
+            .where(
+                and_(
+                    newsletters_table.c.created_at >= start_date,
+                    newsletters_table.c.created_at <= end_date,
+                )
+            )
+        )
+
+        for batch in _batched(account_ids, batch_size):
+            query = base_query
+            if batch is not None:
+                query = query.where(newsletters_table.c.account_id.in_(batch))
+            query = query.order_by(
+                newsletters_table.c.created_at, impressions_table.c.newsletter_id, impressions_table.c.position
+            )
+            # statement-level options, so the shared connection's defaults are left untouched
+            with self.conn.execute(query.execution_options(stream_results=True, yield_per=chunk_rows)) as result:
+                for partition in result.partitions():
+                    rows = [dict(row._mapping) for row in partition]
+                    if rows:
+                        yield rows
 
     def fetch_newsletters_since(
         self, days_ago=90, accounts: list[Account] | None = None, shallow=False
