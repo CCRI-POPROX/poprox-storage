@@ -109,6 +109,7 @@ def convert_to_records(demographics: list[Demographics]) -> list[dict]:
                 "gender": demo.gender,
                 "race": demo.race,
                 "zip3": demo.zip3,
+                "created_at": demo.created_at,
             }
         )
 
