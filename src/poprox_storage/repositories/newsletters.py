@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -6,6 +7,7 @@ from sqlalchemy import (
     Connection,
     Table,
     and_,
+    func,
     insert,
     null,
     select,
@@ -14,7 +16,7 @@ from sqlalchemy import (
 
 from poprox_concepts.domain import Account, Article, Impression, Newsletter, RecommenderInfo
 from poprox_concepts.domain.newsletter import ImpressedSection
-from poprox_storage.repositories.data_stores.db import DatabaseRepository
+from poprox_storage.repositories.data_stores.db import DEFAULT_ACCOUNT_BATCH_SIZE, DatabaseRepository, _batched
 from poprox_storage.repositories.data_stores.s3 import S3Repository
 
 
@@ -198,6 +200,9 @@ class DbNewsletterRepository(DatabaseRepository):
         impressions_table = self.tables["impressions"]
         articles_table = self.tables["articles"]
 
+        if accounts is not None and len(accounts) == 0:
+            return []
+
         where_clause = and_(
             newsletters_table.c.created_at >= start_date,
             newsletters_table.c.created_at <= end_date,
@@ -241,7 +246,137 @@ class DbNewsletterRepository(DatabaseRepository):
         if account_ids is not None:
             query = query.where(newsletters_table.c.account_id.in_(account_ids))
 
-            return self.conn.execute(query).fetchall()
+        return self.conn.execute(query).fetchall()
+
+    def fetch_newsletter_summaries_between(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        account_ids: list[UUID] | None = None,
+        batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE,
+    ) -> list[dict]:
+        """
+        Fetch one lightweight row per newsletter created between `start_date` and `end_date`.
+
+        Unlike `fetch_newsletters_between()`, this does not build `Newsletter` objects or load
+        impressions/articles, so it stays cheap for long date ranges. Each row includes the
+        number of impressions in the newsletter, which is the correct denominator for
+        click-through rates when newsletters don't all have the same number of articles.
+
+        Accounts are queried in batches to keep `IN (...)` lists bounded.
+        """
+        if account_ids is not None and len(account_ids) == 0:
+            return []
+
+        newsletters_table = self.tables["newsletters"]
+        impressions_table = self.tables["impressions"]
+
+        impression_count = (
+            select(func.count())
+            .select_from(impressions_table)
+            .where(impressions_table.c.newsletter_id == newsletters_table.c.newsletter_id)
+            .correlate(newsletters_table)
+            .scalar_subquery()
+        )
+
+        base_query = select(
+            newsletters_table.c.newsletter_id,
+            newsletters_table.c.account_id,
+            newsletters_table.c.created_at,
+            newsletters_table.c.treatment_id,
+            newsletters_table.c.experience_id,
+            newsletters_table.c.recommender_name,
+            newsletters_table.c.recommender_version,
+            newsletters_table.c.feedback,
+            impression_count.label("impression_count"),
+        ).where(
+            and_(
+                newsletters_table.c.created_at >= start_date,
+                newsletters_table.c.created_at <= end_date,
+            )
+        )
+
+        summaries = []
+        for batch in _batched(account_ids, batch_size):
+            query = base_query
+            if batch is not None:
+                query = query.where(newsletters_table.c.account_id.in_(batch))
+            query = query.order_by(newsletters_table.c.created_at, newsletters_table.c.newsletter_id)
+            summaries.extend(dict(row._mapping) for row in self.conn.execute(query))
+
+        return summaries
+
+    def iter_impressions_between(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        account_ids: list[UUID] | None = None,
+        batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE,
+    ) -> Iterator[list[dict]]:
+        """
+        Yield impression rows for newsletters created between `start_date` and `end_date`,
+        one batch of accounts at a time.
+
+        Each row describes one article shown in one newsletter: its overall position, its
+        section (title, flavor, personalization, position) and any explicit thumbs up/down
+        feedback. Article bodies are not loaded. Yielding per batch keeps memory bounded for
+        exports that cover many accounts over long periods.
+        """
+        if account_ids is not None and len(account_ids) == 0:
+            return
+
+        newsletters_table = self.tables["newsletters"]
+        impressions_table = self.tables["impressions"]
+        impressed_sections_table = self.tables["impressed_sections"]
+        section_types_table = self.tables["section_types"]
+
+        base_query = (
+            select(
+                impressions_table.c.impression_id,
+                impressions_table.c.newsletter_id,
+                newsletters_table.c.account_id,
+                newsletters_table.c.created_at.label("newsletter_created_at"),
+                impressions_table.c.article_id,
+                impressions_table.c.position,
+                impressions_table.c.position_in_section,
+                impressions_table.c.feedback,
+                impressed_sections_table.c.position.label("section_position"),
+                section_types_table.c.title.label("section_title"),
+                section_types_table.c.flavor.label("section_flavor"),
+                section_types_table.c.personalized.label("section_personalized"),
+                section_types_table.c.seed.label("section_seed_entity_id"),
+            )
+            .select_from(
+                impressions_table.join(
+                    newsletters_table, impressions_table.c.newsletter_id == newsletters_table.c.newsletter_id
+                )
+                .outerjoin(
+                    impressed_sections_table,
+                    impressions_table.c.impressed_section_id == impressed_sections_table.c.section_id,
+                )
+                .outerjoin(
+                    section_types_table,
+                    impressed_sections_table.c.section_type_id == section_types_table.c.section_type_id,
+                )
+            )
+            .where(
+                and_(
+                    newsletters_table.c.created_at >= start_date,
+                    newsletters_table.c.created_at <= end_date,
+                )
+            )
+        )
+
+        for batch in _batched(account_ids, batch_size):
+            query = base_query
+            if batch is not None:
+                query = query.where(newsletters_table.c.account_id.in_(batch))
+            query = query.order_by(
+                newsletters_table.c.created_at, impressions_table.c.newsletter_id, impressions_table.c.position
+            )
+            rows = [dict(row._mapping) for row in self.conn.execute(query)]
+            if rows:
+                yield rows
 
     def fetch_newsletters_since(
         self, days_ago=90, accounts: list[Account] | None = None, shallow=False
@@ -471,7 +606,6 @@ class DbNewsletterRepository(DatabaseRepository):
             articles_table.c.external_id,
             articles_table.c.headline,
             articles_table.c.subhead,
-            articles_table.c.body,
             articles_table.c.url,
             articles_table.c.source,
             articles_table.c.published_at,

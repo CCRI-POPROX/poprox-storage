@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import Connection, case, func, select
 
 from poprox_concepts.domain import AccountInterest
-from poprox_storage.repositories.data_stores.db import DatabaseRepository
+from poprox_storage.repositories.data_stores.db import DEFAULT_ACCOUNT_BATCH_SIZE, DatabaseRepository, _batched
 from poprox_storage.repositories.data_stores.s3 import S3Repository
 
 logger = logging.getLogger(__name__)
@@ -263,6 +263,76 @@ class DbAccountInterestRepository(DatabaseRepository):
             for row in results
         ]
         return interests_logs
+
+    def fetch_topic_preferences_for_accounts(
+        self, account_ids: list[UUID], batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE
+    ) -> list[AccountInterest]:
+        """Current topic preferences for many accounts, in a few batched queries instead of one per account."""
+        return self._fetch_interests_for_accounts(
+            self.tables["account_current_interest_view"], account_ids, batch_size, entity_types=["topic"]
+        )
+
+    def fetch_account_interests_for_accounts(
+        self, account_ids: list[UUID], batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE
+    ) -> list[AccountInterest]:
+        """Current interests of every entity type for many accounts, in batched queries."""
+        return self._fetch_interests_for_accounts(
+            self.tables["account_current_interest_view"], account_ids, batch_size, entity_types=None
+        )
+
+    def fetch_topic_preference_history_for_accounts(
+        self, account_ids: list[UUID], batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE
+    ) -> list[AccountInterest]:
+        """
+        Full interest-log history (every stored preference write, oldest first) for many accounts.
+
+        Matches `fetch_topic_preference_history()`, which returns log rows of all entity types.
+        """
+        return self._fetch_interests_for_accounts(
+            self.tables["account_interest_log"], account_ids, batch_size, entity_types=None
+        )
+
+    def _fetch_interests_for_accounts(
+        self,
+        interest_tbl,
+        account_ids: list[UUID],
+        batch_size: int,
+        entity_types: list[str] | None,
+    ) -> list[AccountInterest]:
+        entity_tbl = self.tables["entities"]
+
+        base_query = select(
+            interest_tbl.c.account_id,
+            interest_tbl.c.entity_id,
+            interest_tbl.c.preference,
+            interest_tbl.c.frequency,
+            interest_tbl.c.created_at,
+            entity_tbl.c.name,
+            entity_tbl.c.entity_type,
+        ).join(entity_tbl, interest_tbl.c.entity_id == entity_tbl.c.entity_id)
+        if entity_types is not None:
+            base_query = base_query.where(entity_tbl.c.entity_type.in_(entity_types))
+
+        interests = []
+        for batch in _batched(account_ids, batch_size):
+            if batch is None:
+                continue
+            query = base_query.where(interest_tbl.c.account_id.in_(batch)).order_by(
+                interest_tbl.c.account_id, interest_tbl.c.created_at.asc()
+            )
+            interests.extend(
+                AccountInterest(
+                    account_id=row.account_id,
+                    entity_id=row.entity_id,
+                    entity_name=row.name,
+                    entity_type=row.entity_type,
+                    preference=row.preference,
+                    frequency=row.frequency,
+                    created_at=row.created_at,
+                )
+                for row in self.conn.execute(query)
+            )
+        return interests
 
 
 class S3AccountInterestRepository(S3Repository):

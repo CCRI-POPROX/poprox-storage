@@ -54,6 +54,7 @@ class DbDemographicsRepository(DatabaseRepository):
                 zip3=row.zip3,
                 education=row.education,
                 race=row.race,
+                email_client=row.email_client,
                 created_at=row.created_at,
             )
             for row in result
@@ -93,23 +94,33 @@ class S3DemographicsRepository(S3Repository):
         bucket_name: str,
         file_prefix: str,
         start_time: datetime = None,
+        include_email_client: bool = False,
     ):
-        records = convert_to_records(demographics)
+        records = convert_to_records(demographics, include_email_client=include_email_client)
         return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time)
 
 
-def convert_to_records(demographics: list[Demographics]) -> list[dict]:
+def convert_to_records(demographics: list[Demographics], include_email_client: bool = False) -> list[dict]:
+    """
+    Flatten demographics, one row per stored survey submission.
+
+    `created_at` is included so that, for accounts that submitted the demographics form more
+    than once, analysts can tell which submission is the most recent. `email_client` is only
+    written when explicitly requested.
+    """
     records = []
     for demo in demographics:
-        records.append(
-            {
-                "account_id": str(demo.account_id),
-                "birth_year": demo.birth_year,
-                "education": demo.education,
-                "gender": demo.gender,
-                "race": demo.race,
-                "zip3": demo.zip3,
-            }
-        )
+        record = {
+            "account_id": str(demo.account_id),
+            "birth_year": demo.birth_year,
+            "education": demo.education,
+            "gender": demo.gender,
+            "race": demo.race,
+            "zip3": demo.zip3,
+            "created_at": demo.created_at,
+        }
+        if include_email_client:
+            record["email_client"] = demo.email_client
+        records.append(record)
 
     return records

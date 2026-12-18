@@ -247,6 +247,8 @@ class DbQualtricsSurveyRepository(DatabaseRepository):
     def fetch_clean_responses_between(
         self, start_date: date, end_date: date, accounts: list[Account] | None = None
     ) -> list[QualtricsCleanResponse]:
+        if accounts is not None and len(accounts) == 0:
+            return []
         instances_table = self.tables["qualtrics_survey_instances"]
         responses_table = self.tables["qualtrics_clean_responses"]
 
@@ -329,6 +331,8 @@ class DbQualtricsSurveyRepository(DatabaseRepository):
     def fetch_survey_instances_sent_between(
         self, start_date, end_date, accounts: list[Account] | None = None
     ) -> list[QualtricsSurveyInstance]:
+        if accounts is not None and len(accounts) == 0:
+            return []
         instance_table = self.tables["qualtrics_survey_instances"]
 
         query = select(instance_table)
@@ -511,8 +515,8 @@ def extract_and_flatten(responses: list[QualtricsCleanResponse]):
             {
                 "account_id": str(response.account_id),
                 "survey_id": str(response.survey_id),
-                "qualtrics_id": str(response.qualtrics_id),
-                "survey_code": str(response.survey_code),
+                "qualtrics_id": str(response.qualtrics_id) if response.qualtrics_id is not None else None,
+                "survey_code": str(response.survey_code) if response.survey_code is not None else None,
                 "survey_response_id": str(survey_response_id),
                 "qid": str(key),
                 "response_value": str(val),

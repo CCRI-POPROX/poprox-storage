@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from functools import wraps
 from typing import Any, get_type_hints
@@ -12,6 +13,23 @@ from poprox_storage.aws import DB_ENGINE
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+
+# How many account ids to put in a single `IN (...)` clause when a query is batched by account.
+DEFAULT_ACCOUNT_BATCH_SIZE = 500
+
+
+def _batched(items: Sequence | None, batch_size: int) -> Iterator[list | None]:
+    """
+    Split `items` into lists of at most `batch_size`.
+
+    `None` means "no filter" and yields a single `None`; an empty sequence yields nothing.
+    """
+    if items is None:
+        yield None
+        return
+    items = list(items)
+    for start in range(0, len(items), batch_size):
+        yield items[start : start + batch_size]
 
 
 def inject_db_repos(handler):
