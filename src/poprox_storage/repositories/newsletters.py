@@ -241,7 +241,7 @@ class DbNewsletterRepository(DatabaseRepository):
         if account_ids is not None:
             query = query.where(newsletters_table.c.account_id.in_(account_ids))
 
-            return self.conn.execute(query).fetchall()
+        return self.conn.execute(query).fetchall()
 
     def fetch_newsletters_since(
         self, days_ago=90, accounts: list[Account] | None = None, shallow=False
