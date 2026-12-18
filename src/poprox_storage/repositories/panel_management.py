@@ -115,7 +115,7 @@ def convert_logins_to_records(logins: List[WebLogin]) -> List[dict]:
         records.append(
             {
                 "account_id": str(login.account_id),
-                "newsletter_id": str(login.newsletter_id) if login.newsletter_id else "",
+                "newsletter_id": str(login.newsletter_id) if login.newsletter_id else None,
                 "endpoint": login.endpoint,
                 "created_at": login.created_at,
             }
@@ -124,16 +124,23 @@ def convert_logins_to_records(logins: List[WebLogin]) -> List[dict]:
 
 
 def convert_clicks_to_records(clicks_by_accounts: dict[UUID, list[Click]]) -> List[dict]:
+    """
+    Flatten raw clicks, one row per click.
+
+    `article_id` and `impression_id` are kept so clicks can be joined to the article and to
+    the impression (position, section) that was clicked.
+    """
     records = []
     for account_id, clicks in clicks_by_accounts.items():
         for click in clicks:
-            records.append(
-                {
-                    "account_id": str(account_id),
-                    "newsletter_id": str(click.newsletter_id) if click.newsletter_id else "",
-                    "created_at": click.timestamp.isoformat(),
-                }
-            )
+            record = {
+                "account_id": str(account_id),
+                "newsletter_id": str(click.newsletter_id) if click.newsletter_id else None,
+                "impression_id": str(click.impression_id) if click.impression_id else None,
+                "article_id": str(click.article_id) if click.article_id else None,
+                "created_at": click.timestamp,
+            }
+            records.append(record)
     return records
 
 
