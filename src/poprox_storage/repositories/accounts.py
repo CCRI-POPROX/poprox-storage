@@ -213,6 +213,8 @@ class DbAccountRepository(DatabaseRepository):
     def fetch_logins_between(
         self, start_date: datetime, end_date: datetime, accounts: list[Account] | None = None
     ) -> list[WebLogin]:
+        if accounts is not None and len(accounts) == 0:
+            return []
         web_login_tbl = self.tables["web_logins"]
 
         login_query = sqlalchemy.select(

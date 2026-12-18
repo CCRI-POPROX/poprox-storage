@@ -198,6 +198,9 @@ class DbNewsletterRepository(DatabaseRepository):
         impressions_table = self.tables["impressions"]
         articles_table = self.tables["articles"]
 
+        if accounts is not None and len(accounts) == 0:
+            return []
+
         where_clause = and_(
             newsletters_table.c.created_at >= start_date,
             newsletters_table.c.created_at <= end_date,
