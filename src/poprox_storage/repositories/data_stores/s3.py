@@ -44,27 +44,26 @@ class S3Repository:
         with smart_open(load_path, "r") as f:
             return f.read()
 
-    def _write_records_as_parquet(
-        self,
-        records: list[dict],
-        bucket_name: str,
-        file_prefix: str,
-        start_time: datetime = None,
-    ):
-        import json
-
-        import pyarrow as pa
-        import pyarrow.parquet as pq
+    def _filesystem(self):
+        """The pyarrow filesystem parquet files are written to (overridable in tests)."""
         from pyarrow import fs
 
-        s3 = fs.S3FileSystem(region="us-east-1")
+        return fs.S3FileSystem(region="us-east-1")
 
+    @staticmethod
+    def _parquet_file_name(file_prefix: str, start_time: datetime | None = None) -> str:
         start_time = start_time or datetime.now()
-        file_name = f"{file_prefix}_{start_time.strftime('%Y%m%d-%H%M%S')}.parquet"
+        return f"{file_prefix}_{start_time.strftime('%Y%m%d-%H%M%S')}.parquet"
 
-        # Flatten records, converting:
-        # - UUIDs in keys to strings
-        # - nested dicts in values to JSON strings
+    @staticmethod
+    def _flatten_records(records: list[dict]) -> list[dict]:
+        """
+        Flatten records, converting:
+        - UUIDs in keys to strings
+        - nested dicts in values to JSON strings
+        """
+        import json
+
         flattened_records = []
         for record in records:
             flattened_record = {}
@@ -85,31 +84,61 @@ class S3Repository:
                 else:
                     flattened_record[record_key] = value
             flattened_records.append(flattened_record)
+        return flattened_records
+
+    @staticmethod
+    def _infer_schema(flattened_records: list[dict]):
+        """
+        Infer a pyarrow schema from the first non-null value of each key.
+
+        Keys whose values are null in every record are kept as nullable string columns
+        rather than silently dropped, so a column doesn't disappear from an export just
+        because no row in this particular window happened to have a value for it.
+        """
+        import pyarrow as pa
 
         all_fields = {}
         for record in flattened_records:
             for key, value in record.items():
-                if value is None:
+                if all_fields.get(key) is not None:
                     continue
-                if key not in all_fields:
-                    if isinstance(value, str):
-                        all_fields[key] = pa.string()
-                    elif isinstance(value, bool):
-                        all_fields[key] = pa.bool_()
-                    elif isinstance(value, int):
-                        all_fields[key] = pa.int64()
-                    elif isinstance(value, float):
-                        all_fields[key] = pa.float64()
-                    elif isinstance(value, datetime):
-                        all_fields[key] = pa.timestamp("us")
-                    else:
-                        all_fields[key] = pa.string()  # fallback as string
+                if value is None:
+                    all_fields.setdefault(key, None)
+                    continue
+                if isinstance(value, str):
+                    all_fields[key] = pa.string()
+                elif isinstance(value, bool):
+                    all_fields[key] = pa.bool_()
+                elif isinstance(value, int):
+                    all_fields[key] = pa.int64()
+                elif isinstance(value, float):
+                    all_fields[key] = pa.float64()
+                elif isinstance(value, datetime):
+                    all_fields[key] = pa.timestamp("us")
+                else:
+                    all_fields[key] = pa.string()  # fallback as string
+
+        return pa.schema([pa.field(key, field_type or pa.string()) for key, field_type in all_fields.items()])
+
+    def _write_records_as_parquet(
+        self,
+        records: list[dict],
+        bucket_name: str,
+        file_prefix: str,
+        start_time: datetime = None,
+    ):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        file_name = self._parquet_file_name(file_prefix, start_time)
+
+        flattened_records = self._flatten_records(records)
 
         # Define a schema that includes all possible fields
-        schema = pa.schema([pa.field(key, all_fields.get(key, pa.string())) for key in all_fields])
+        schema = self._infer_schema(flattened_records)
         arrow_table = pa.Table.from_pylist(flattened_records, schema=schema)
 
-        with s3.open_output_stream(f"{bucket_name}/{file_name}") as file_:
+        with self._filesystem().open_output_stream(f"{bucket_name}/{file_name}") as file_:
             pq.write_table(arrow_table, file_)
 
         return file_name
