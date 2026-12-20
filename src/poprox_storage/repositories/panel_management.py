@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime
 from typing import List
 from uuid import UUID
@@ -59,6 +60,17 @@ class S3PanelManagementRepository(S3Repository):
         return self._write_batches_as_parquet(
             [records], newsletter_summary_schema(), bucket_name, file_prefix, start_time
         )
+
+    def store_impressions_as_parquet(
+        self,
+        impression_batches: Iterable[list[dict]],
+        bucket_name: str,
+        file_prefix: str,
+        start_time: datetime = None,
+    ) -> tuple[str, int]:
+        """Stream impression rows (as yielded by `DbNewsletterRepository.iter_impressions_between`)."""
+        batches = (convert_impressions_to_records(batch) for batch in impression_batches)
+        return self._write_batches_as_parquet(batches, impression_schema(), bucket_name, file_prefix, start_time)
 
     def store_expt_assignments_as_parquet(
         self,
@@ -193,6 +205,50 @@ def convert_newsletter_summaries_to_records(summaries: list[dict]) -> list[dict]
             "impression_count": int(row.get("impression_count") or 0),
         }
         for row in summaries
+    ]
+
+
+def impression_schema():
+    """Fixed parquet schema for impression rows."""
+    import pyarrow as pa
+
+    return pa.schema(
+        [
+            pa.field("impression_id", pa.string()),
+            pa.field("newsletter_id", pa.string()),
+            pa.field("account_id", pa.string()),
+            pa.field("newsletter_created_at", pa.timestamp("us")),
+            pa.field("article_id", pa.string()),
+            pa.field("position", pa.int64()),
+            pa.field("position_in_section", pa.int64()),
+            pa.field("section_position", pa.int64()),
+            pa.field("section_title", pa.string()),
+            pa.field("section_flavor", pa.string()),
+            pa.field("section_personalized", pa.bool_()),
+            pa.field("section_seed_entity_id", pa.string()),
+            pa.field("impression_feedback", pa.bool_()),
+        ]
+    )
+
+
+def convert_impressions_to_records(rows: list[dict]) -> list[dict]:
+    return [
+        {
+            "impression_id": str(row["impression_id"]),
+            "newsletter_id": str(row["newsletter_id"]),
+            "account_id": str(row["account_id"]),
+            "newsletter_created_at": row["newsletter_created_at"],
+            "article_id": str(row["article_id"]),
+            "position": row.get("position"),
+            "position_in_section": row.get("position_in_section"),
+            "section_position": row.get("section_position"),
+            "section_title": row.get("section_title"),
+            "section_flavor": row.get("section_flavor"),
+            "section_personalized": row.get("section_personalized"),
+            "section_seed_entity_id": _str_or_none(row.get("section_seed_entity_id")),
+            "impression_feedback": row.get("feedback"),
+        }
+        for row in rows
     ]
 
 
