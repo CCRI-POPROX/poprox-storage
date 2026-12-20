@@ -6,6 +6,7 @@ from sqlalchemy import (
     Connection,
     Table,
     and_,
+    func,
     insert,
     null,
     select,
@@ -14,7 +15,7 @@ from sqlalchemy import (
 
 from poprox_concepts.domain import Account, Article, Impression, Newsletter, RecommenderInfo
 from poprox_concepts.domain.newsletter import ImpressedSection
-from poprox_storage.repositories.data_stores.db import DatabaseRepository
+from poprox_storage.repositories.data_stores.db import DEFAULT_ACCOUNT_BATCH_SIZE, DatabaseRepository, _batched
 from poprox_storage.repositories.data_stores.s3 import S3Repository
 
 
@@ -245,6 +246,60 @@ class DbNewsletterRepository(DatabaseRepository):
             query = query.where(newsletters_table.c.account_id.in_(account_ids))
 
         return self.conn.execute(query).fetchall()
+
+    def fetch_newsletter_summaries_between(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        account_ids: list[UUID] | None = None,
+        batch_size: int = DEFAULT_ACCOUNT_BATCH_SIZE,
+    ) -> list[dict]:
+        """
+        Fetch one summary row per newsletter created between `start_date` and `end_date`.
+
+        Avoids building `Newsletter`, `Impression`, and `Article` objects and returns each
+        newsletter's `impression_count`. Queries accounts in batches to bound `IN (...)` lists.
+        """
+        if account_ids is not None and len(account_ids) == 0:
+            return []
+
+        newsletters_table = self.tables["newsletters"]
+        impressions_table = self.tables["impressions"]
+
+        impression_count = (
+            select(func.count())
+            .select_from(impressions_table)
+            .where(impressions_table.c.newsletter_id == newsletters_table.c.newsletter_id)
+            .correlate(newsletters_table)
+            .scalar_subquery()
+        )
+
+        base_query = select(
+            newsletters_table.c.newsletter_id,
+            newsletters_table.c.account_id,
+            newsletters_table.c.created_at,
+            newsletters_table.c.treatment_id,
+            newsletters_table.c.experience_id,
+            newsletters_table.c.recommender_name,
+            newsletters_table.c.recommender_version,
+            newsletters_table.c.feedback,
+            impression_count.label("impression_count"),
+        ).where(
+            and_(
+                newsletters_table.c.created_at >= start_date,
+                newsletters_table.c.created_at <= end_date,
+            )
+        )
+
+        summaries = []
+        for batch in _batched(account_ids, batch_size):
+            query = base_query
+            if batch is not None:
+                query = query.where(newsletters_table.c.account_id.in_(batch))
+            query = query.order_by(newsletters_table.c.created_at, newsletters_table.c.newsletter_id)
+            summaries.extend(dict(row._mapping) for row in self.conn.execute(query))
+
+        return summaries
 
     def fetch_newsletters_since(
         self, days_ago=90, accounts: list[Account] | None = None, shallow=False

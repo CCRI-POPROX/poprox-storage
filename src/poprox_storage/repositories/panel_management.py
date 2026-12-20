@@ -48,6 +48,18 @@ class S3PanelManagementRepository(S3Repository):
         records = convert_clicks_to_records(clicks_by_account)
         return self._write_records_as_parquet(records, bucket_name, file_prefix, start_time)
 
+    def store_newsletter_summaries_as_parquet(
+        self,
+        summaries: list[dict],
+        bucket_name: str,
+        file_prefix: str,
+        start_time: datetime = None,
+    ):
+        records = convert_newsletter_summaries_to_records(summaries)
+        return self._write_batches_as_parquet(
+            [records], newsletter_summary_schema(), bucket_name, file_prefix, start_time
+        )
+
     def store_expt_assignments_as_parquet(
         self,
         assignments: list[Assignment],
@@ -142,6 +154,46 @@ def convert_clicks_to_records(clicks_by_accounts: dict[UUID, list[Click]]) -> Li
             }
             records.append(record)
     return records
+
+
+def newsletter_summary_schema():
+    """Fixed Parquet schema for newsletter summaries (imports pyarrow lazily)."""
+    import pyarrow as pa
+
+    return pa.schema(
+        [
+            pa.field("newsletter_id", pa.string()),
+            pa.field("account_id", pa.string()),
+            pa.field("created_at", pa.timestamp("us")),
+            pa.field("treatment_id", pa.string()),
+            pa.field("experience_id", pa.string()),
+            pa.field("recommender_name", pa.string()),
+            pa.field("recommender_version", pa.string()),
+            pa.field("newsletter_feedback", pa.string()),
+            pa.field("impression_count", pa.int64()),
+        ]
+    )
+
+
+def _str_or_none(value) -> str | None:
+    return str(value) if value is not None else None
+
+
+def convert_newsletter_summaries_to_records(summaries: list[dict]) -> list[dict]:
+    return [
+        {
+            "newsletter_id": str(row["newsletter_id"]),
+            "account_id": str(row["account_id"]),
+            "created_at": row["created_at"],
+            "treatment_id": _str_or_none(row.get("treatment_id")),
+            "experience_id": _str_or_none(row.get("experience_id")),
+            "recommender_name": row.get("recommender_name"),
+            "recommender_version": row.get("recommender_version"),
+            "newsletter_feedback": row.get("feedback"),
+            "impression_count": int(row.get("impression_count") or 0),
+        }
+        for row in summaries
+    ]
 
 
 def convert_assignments_to_records(assignments: list[Assignment]) -> list[dict]:
